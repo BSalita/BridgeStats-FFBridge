@@ -1712,7 +1712,8 @@ def club_lookup(
 ) -> Dict[str, Any]:
     df = load_club_df().with_columns(pl.col("id").cast(pl.Utf8))
     clubs_regex = "|".join((clubs or "").replace(",", " ").split())
-    names_regex = "|".join((names or "").split())
+    # Any word matches, case-insensitively; words are literal text, not regex.
+    names_regex = "|".join(re.escape(word) for word in (names or "").split())
     if clubs_regex:
         df = df.filter(pl.col("id").str.contains(clubs_regex))
     if names_regex and "name" in df.columns:
