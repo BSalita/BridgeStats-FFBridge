@@ -1537,9 +1537,7 @@ def run_sql(
             con.execute(f"CREATE VIEW {CON_REGISTER_NAME} AS SELECT * FROM {source}")
         for name, rows in extras.items():
             con.register(name, pl.DataFrame(rows))
-        recent_games = pathlib.Path(
-            r"e:/bridge/data/ffbridge/recent/ffbridge_boards_recent.parquet"
-        )
+        recent_games = pathlib.Path(RECENT_CLUB_GAMES)
         if recent_games.is_file():
             recent_sql = str(recent_games).replace("'", "''")
             con.execute(
@@ -1547,12 +1545,18 @@ def run_sql(
                 f"SELECT * FROM read_parquet('{recent_sql}')"
             )
 
+    allowed = [str(path)]
+    if pathlib.Path(RECENT_CLUB_GAMES).is_file():
+        allowed.append(str(pathlib.Path(RECENT_CLUB_GAMES)))
     result, truncated = api_common.truncate_frame(
-        api_common.run_duckdb_sql(sql, _setup), limit
+        api_common.run_duckdb_sql(sql, _setup, allowed_paths=allowed), limit
     )
     table = frame_to_table(result)
     table.update({"sql": sql, "source": source, "truncated": truncated})
     return table
+
+
+RECENT_CLUB_GAMES = r"e:/bridge/data/ffbridge/recent/ffbridge_boards_recent.parquet"
 
 
 def normalize_fuzzy_text(value: object) -> str:
