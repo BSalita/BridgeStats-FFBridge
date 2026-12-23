@@ -25,6 +25,22 @@ class BuilderTests(unittest.TestCase):
             clubs = pl.read_parquet(written[builder.CLUB_FILENAME])
             self.assertEqual(clubs["id"][0], "750001")
 
+    def test_only_percentages_are_written_as_declarer_pct(self) -> None:
+        """Session i is scored in IMPs, u is not scored yet, p is scored in percentages."""
+        boards = pl.DataFrame(
+            {
+                "session_id": ["i", "p", "i", "u", "p", "i"],
+                "Declarer_Pct": [0.12, 0.0, -0.05, 0.0, 0.61, None],
+                "Tricks": [9, 10, 8, 7, 11, 6],
+            }
+        )
+        empty = pl.DataFrame()
+        with tempfile.TemporaryDirectory() as tmp:
+            written = builder.write_outputs(Path(tmp), boards, empty, empty, empty)
+            out = pl.read_parquet(written[builder.BOARD_FILENAME])
+        self.assertEqual(out["Declarer_Pct"].to_list(), [None, 0.0, None, None, 0.61, None])
+        self.assertTrue(out.drop("Declarer_Pct").equals(boards.drop("Declarer_Pct")))
+
     def test_map_board_results_derives_dummy_from_seats(self) -> None:
         raw = pl.DataFrame(
             {

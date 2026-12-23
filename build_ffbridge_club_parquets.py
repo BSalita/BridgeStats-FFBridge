@@ -867,6 +867,21 @@ def map_clubs(frame: pl.DataFrame) -> pl.DataFrame:
     return work.unique(subset=["id"], maintain_order=True)
 
 
+# The IMP scale ends at 24, stored as 0.24.
+MAX_IMP_SCORE = 0.24
+
+
+def _blank_scores_that_are_no_percentages(boards: pl.DataFrame) -> pl.DataFrame:
+    """Empty Declarer_Pct in sessions scored in IMPs or not scored yet.
+
+    FFBridge sends IMPs in the field of the percentages, and its label for the
+    scoring is wrong or missing for some sessions. In a session scored in
+    percentages some declarer always gets more than 24%.
+    """
+    best = pl.col("Declarer_Pct").max().over("session_id")
+    return boards.with_columns(pl.when(best > MAX_IMP_SCORE).then(pl.col("Declarer_Pct")))
+
+
 def write_outputs(
     output_dir: pathlib.Path,
     boards: pl.DataFrame,
@@ -876,7 +891,7 @@ def write_outputs(
 ) -> Dict[str, str]:
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = {
-        BOARD_FILENAME: boards,
+        BOARD_FILENAME: _blank_scores_that_are_no_percentages(boards),
         HAND_FILENAME: hands,
         PLAYER_FILENAME: players,
         CLUB_FILENAME: clubs,
