@@ -14,7 +14,7 @@ import pathlib
 import re
 import unicodedata
 from difflib import SequenceMatcher
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import polars as pl
 
@@ -402,14 +402,32 @@ def declarer_column_needs_player_id(column_names: Iterable[str]) -> bool:
     return set(_DECLARER_PLAYER_COLUMNS).issubset(set(column_names))
 
 
+def columns_behind(words: Iterable[str]) -> Set[str]:
+    """Lower-case words of an SQL text, plus the stored columns behind Contract, Dealer and Declarer."""
+    needed = {word.lower() for word in words}
+    for name, stored in (
+        ("contract", CONTRACT_PIECE_COLUMNS),
+        ("dealer", ("Board",)),
+        ("declarer", _DECLARER_PLAYER_COLUMNS),
+    ):
+        if name in needed:
+            needed.update(column.lower() for column in stored)
+    return needed
+
+
 def board_results_view_sql(
-    escaped_path: str,
+    path: Any,
     column_names: Iterable[str],
     *,
     include_contract: bool,
     include_dealer: bool,
+    words: Optional[Iterable[str]] = None,
 ) -> str:
+    """SELECT for the self view. words (columns_behind): leave out the stored columns not named in it."""
     names = set(column_names)
+    if words is not None:
+        names = {name for name in names if name.lower() in words}
+    file_sql = api_common.parquet_source(path, words)
     replacements = []
     if declarer_column_needs_player_id(names):
         replacements.append(f"{DECLARER_PLAYER_SQL} AS Declarer")
@@ -434,8 +452,8 @@ def board_results_view_sql(
     if additions:
         select += ", " + ", ".join(additions)
     if replacements or additions:
-        return f"SELECT {select} FROM read_parquet('{escaped_path}') AS src"
-    return f"SELECT * FROM read_parquet('{escaped_path}')"
+        return f"SELECT {select} FROM {file_sql} AS src"
+    return f"SELECT * FROM {file_sql}"
 
 
 def resolve_data_path() -> pathlib.Path:
@@ -588,7 +606,7 @@ def resolve_data_file(*names, required_columns=()):
                 tried.append(str(path))
                 continue
             if required_columns:
-                schema = pl.read_parquet_schema(str(path))
+                schema = api_common.parquet_names(path)
                 missing = [col for col in required_columns if col not in schema]
                 if missing:
                     tried.append(f"{path} (missing columns: {', '.join(missing)})")
@@ -1001,7 +1019,7 @@ def execute_sql_on_frame(
             con.execute(f"CREATE VIEW {source} AS SELECT * FROM {CON_REGISTER_NAME}")
 
     result, truncated = api_common.truncate_frame(
-        api_common.run_duckdb_sql(sql, _setup), limit
+        api_common.run_duckdb_sql(sql, _setup, limit=limit), limit
     )
     table = frame_to_table(result)
     table.update({"sql": sql, "source": source, "truncated": truncated})
@@ -1522,34 +1540,38 @@ def run_sql(
         other_tables=("recent_club_games", *extras),
     )
     path = resolve_source_path(source)
-    escaped = str(path).replace("'", "''")
-    schema_names = pl.read_parquet_schema(str(path)).keys()
-    view_sql = board_results_view_sql(
-        escaped,
-        schema_names,
-        include_contract=source == "club_board_results" and sql_requests_contract(sql),
-        include_dealer=source == "club_board_results" and sql_requests_dealer(sql),
-    )
+    schema_names = api_common.parquet_names(path)
+    recent_games = pathlib.Path(RECENT_CLUB_GAMES)
+    has_recent = recent_games.is_file()
 
-    def _setup(con) -> None:
-        con.execute(f"CREATE VIEW {source} AS {view_sql}")
+    def view_sql(words: Optional[Set[str]]) -> str:
+        return board_results_view_sql(
+            path,
+            schema_names,
+            include_contract=source == "club_board_results" and sql_requests_contract(sql),
+            include_dealer=source == "club_board_results" and sql_requests_dealer(sql),
+            words=words,
+        )
+
+    view_sql(None)      # Contract or Dealer cannot be built: say so before any database work
+
+    def _setup(con, create, words) -> None:
+        select = view_sql(None if words is None else columns_behind(words))
+        con.execute(f"{create} {source} AS {select}")
         if source != CON_REGISTER_NAME and CON_REGISTER_NAME not in extras:
-            con.execute(f"CREATE VIEW {CON_REGISTER_NAME} AS SELECT * FROM {source}")
+            con.execute(f"{create} {CON_REGISTER_NAME} AS {select}")
         for name, rows in extras.items():
             con.register(name, pl.DataFrame(rows))
-        recent_games = pathlib.Path(RECENT_CLUB_GAMES)
-        if recent_games.is_file():
-            recent_sql = str(recent_games).replace("'", "''")
+        if has_recent:
             con.execute(
-                "CREATE OR REPLACE VIEW recent_club_games AS "
-                f"SELECT * FROM read_parquet('{recent_sql}')"
+                f"{create.replace('CREATE VIEW', 'CREATE OR REPLACE VIEW')} recent_club_games AS "
+                f"SELECT * FROM {api_common.parquet_source(recent_games, words)}"
             )
 
-    allowed = [str(path)]
-    if pathlib.Path(RECENT_CLUB_GAMES).is_file():
-        allowed.append(str(pathlib.Path(RECENT_CLUB_GAMES)))
+    allowed = [str(path)] + ([str(recent_games)] if has_recent else [])
+    tables = [source, CON_REGISTER_NAME, *extras] + (["recent_club_games"] if has_recent else [])
     result, truncated = api_common.truncate_frame(
-        api_common.run_duckdb_sql(sql, _setup, allowed_paths=allowed), limit
+        api_common.run_kept_duckdb_sql(sql, _setup, allowed_paths=allowed, tables=tables, limit=limit), limit
     )
     table = frame_to_table(result)
     table.update({"sql": sql, "source": source, "truncated": truncated})
