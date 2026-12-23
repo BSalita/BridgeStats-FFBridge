@@ -99,7 +99,7 @@ def Stats(club_or_tournament, pair_or_player, chart_options, groupby):
                 sample_size=sample_size,
                 table_limit=table_display_limit,
                 selected_charts=selected_charts,
-                players=players,
+                players=player_sidebar.exact_ids(players),
             )
         except api.BridgeStatsApiClientError as exc:
             st.error(str(exc))

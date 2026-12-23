@@ -46,7 +46,9 @@ store N/E/S/W in that column; the API replaces it from `Player_ID_*`.
 
 Player `numbers` accept a license, a Lancelot person id, or a Classic id.
 `data/lancelot_persons.parquet` supplies the aliases. Seat columns and the
-lookup `player_id` are the Classic id.
+lookup `player_id` are the Classic id. One player's license or Lancelot id can be
+another player's Classic id. A lookup lists every player with the number; all other
+routes ask for `license:`, `lancelot:` or `classic:` before such a number.
 
 Search roots: `BRIDGESTATS_FFBRIDGE_DATA_DIR`, `data/`, `E:\bridge\data\ffbridge`.
 

@@ -32,6 +32,12 @@ _PERSON_ALIAS_COLUMNS = (
 )
 _PERSONS_CACHE: Optional[pl.DataFrame] = None
 _PERSONS_LOADED = False
+_FILE_IDS_CACHE: Optional[Tuple[Tuple[str, int], Set[str]]] = None
+PLAYER_NUMBER_KINDS = {
+    "license": "license_number",
+    "lancelot": "lancelot_person_id",
+    "classic": "classic_person_id",
+}
 
 DEFAULT_SQL_ROW_LIMIT = api_common.DEFAULT_SQL_ROW_LIMIT
 MAX_SQL_ROW_LIMIT = api_common.MAX_SQL_ROW_LIMIT
@@ -546,45 +552,71 @@ def load_person_aliases_df() -> Optional[pl.DataFrame]:
     return None
 
 
-def expand_ffbridge_player_numbers(tokens: Sequence[str]) -> List[str]:
-    """Map license, Lancelot, or Classic ids to every known alias."""
-    cleaned = [str(token).strip() for token in tokens if str(token).strip()]
-    if not cleaned:
-        return []
+def _player_ids_in_files() -> Set[str]:
+    """Every id the statistics files store (Classic ids)."""
+    global _FILE_IDS_CACHE
+    path = resolve_data_file("ffbridge_player_info.parquet")
+    key = (str(path), path.stat().st_mtime_ns)
+    if _FILE_IDS_CACHE is None or _FILE_IDS_CACHE[0] != key:
+        ids = pl.read_parquet(path, columns=["player_id"])["player_id"].cast(pl.Utf8)
+        _FILE_IDS_CACHE = (key, set(ids))
+    return _FILE_IDS_CACHE[1]
+
+
+def _players_with_number(number: str, in_files: Set[str]) -> Dict[str, str]:
+    """{kind of number: Classic id} for every player with this number.
+
+    Players who are not ``in_files`` are left out when another one is.
+    """
+    found: Dict[str, str] = {}
     persons = load_person_aliases_df()
-    if persons is None or persons.is_empty():
-        return list(dict.fromkeys(cleaned))
-    expanded: List[str] = []
-    seen: set[str] = set()
+    if persons is not None:
+        for kind, column in PLAYER_NUMBER_KINDS.items():
+            rows = persons.filter(pl.col(column).cast(pl.Utf8) == number)
+            found.update({kind: str(stored) for stored in rows["classic_person_id"].drop_nulls()})
+    if number in in_files:
+        found["classic"] = number
+    return {kind: stored for kind, stored in found.items() if stored in in_files} or found
 
-    def add(value: Any) -> None:
-        text = str(value or "").strip()
-        if text and text not in seen:
-            seen.add(text)
-            expanded.append(text)
 
-    id_col = (
-        "lancelot_person_id"
-        if "lancelot_person_id" in persons.columns
-        else persons.columns[0]
-    )
-    for token in cleaned:
-        add(token)
-        predicate = None
-        for column in _PERSON_ALIAS_COLUMNS:
-            if column not in persons.columns:
-                continue
-            part = pl.col(column).cast(pl.Utf8) == token
-            predicate = part if predicate is None else predicate | part
-        if predicate is None:
+def _split_player_token(token: str) -> Tuple[Optional[str], str]:
+    kind, colon, number = str(token).strip().partition(":")
+    if not colon:
+        return None, kind
+    if kind not in PLAYER_NUMBER_KINDS:
+        raise ValueError(
+            f"Unknown player number {token!r}; write one of "
+            + ", ".join(f"{name}:<number>" for name in PLAYER_NUMBER_KINDS)
+        )
+    return kind, number.strip()
+
+
+def stored_player_ids(tokens: Sequence[str]) -> List[str]:
+    """The one id under which the statistics store each player.
+
+    The files hold Classic ids only. A token is a Classic id, a license, or a
+    Lancelot id, and one player's number can be another player's Classic id,
+    so a player's other numbers are never searched for. A number that belongs
+    to two players needs ``license:``, ``lancelot:`` or ``classic:`` before it.
+    An unknown token is returned unchanged.
+    """
+    stored: List[str] = []
+    for token in (str(value).strip() for value in tokens):
+        if not token:
             continue
-        matches = persons.filter(predicate).unique(subset=[id_col])
-        if matches.height != 1:
-            continue
-        row = matches.row(0, named=True)
-        for column in _PERSON_ALIAS_COLUMNS:
-            add(row.get(column))
-    return expanded
+        kind, number = _split_player_token(token)
+        found = _players_with_number(number, _player_ids_in_files())
+        if kind is not None:
+            stored.append(found.get(kind, token))
+        elif len(set(found.values())) > 1:
+            choices = " or ".join(f"{name}:{number}" for name in found)
+            raise ValueError(
+                f"The number {number} belongs to {len(set(found.values()))} players. Write {choices} "
+                "(classic: is the player_id that the player lookup returns)."
+            )
+        else:
+            stored.append(next(iter(found.values()), token))
+    return list(dict.fromkeys(stored))
 
 
 def source_probe_columns(required, optional=()) -> Tuple[str, ...]:
@@ -747,7 +779,7 @@ def apply_filters(board_results_df, clubs, players, pairs, start_date, end_date)
         df = df.filter(pl.col("Club").cast(pl.Utf8).is_in(club_list))
 
     if players:
-        player_list = expand_ffbridge_player_numbers([str(p) for p in players])
+        player_list = stored_player_ids(players)
         player_columns = []
         for col_name in ("Player_ID_N", "Player_ID_E", "Player_ID_S", "Player_ID_W"):
             if col_name in columns:
@@ -763,8 +795,8 @@ def apply_filters(board_results_df, clubs, players, pairs, start_date, end_date)
         for pair in pairs:
             p1, p2 = pair.split("_")
             # Each side may be a license, Lancelot or Classic id.
-            ids1 = expand_ffbridge_player_numbers([p1])
-            ids2 = expand_ffbridge_player_numbers([p2])
+            ids1 = stored_player_ids([p1])
+            ids2 = stored_player_ids([p2])
             declarer = pl.col("Declarer").cast(pl.Utf8)
             dummy = pl.col("Dummy").cast(pl.Utf8)
             current = (declarer.is_in(ids1) & dummy.is_in(ids2)) | (
@@ -866,9 +898,9 @@ def build_report_meta(
     partner_direction: Optional[str] = None,
 ) -> Dict[str, Any]:
     sort_column = validate_sort_column(sort_column)
-    player_ids = expand_ffbridge_player_numbers([str(player) for player in players])
+    player_ids = stored_player_ids(players)
     club_ids = [str(club) for club in clubs]
-    pair_ids = [str(pair) for pair in pairs]
+    pair_ids = ["_".join(stored_player_ids([part])[0] for part in str(pair).split("_")) for pair in pairs]
     player_list_sql = sql_literal_list(player_ids) if player_ids else ""
     club_list_sql = sql_literal_list(club_ids) if club_ids else ""
     pair_list_sql = sql_literal_list(pair_ids) if pair_ids else ""
@@ -1694,8 +1726,14 @@ def filter_players_by_number(
     tokens = [token for token in (numbers or "").replace(",", " ").split() if token]
     if not tokens or df.is_empty() or id_col not in df.columns:
         return df
-    tokens = expand_ffbridge_player_numbers(tokens)
-    return df.filter(pl.col(id_col).cast(pl.Utf8).is_in(tokens))
+    # Every player whose number it is: a lookup lists them, the caller picks one.
+    in_table = set(df[id_col].cast(pl.Utf8))
+    ids: List[str] = []
+    for token in tokens:
+        kind, number = _split_player_token(token)
+        found = _players_with_number(number, in_table)
+        ids.extend(stored for name, stored in found.items() if kind in (None, name))
+    return df.filter(pl.col(id_col).cast(pl.Utf8).is_in(ids))
 
 
 def player_lookup(
@@ -1754,8 +1792,7 @@ def unknown_players(players: Sequence[str]) -> List[str]:
     names = load_player_name_dict()
     unknown: List[str] = []
     for player in players:
-        aliases = expand_ffbridge_player_numbers([str(player)])
-        if not any(alias in names for alias in aliases):
+        if stored_player_ids([player])[0] not in names:
             unknown.append(str(player))
     return unknown
 
@@ -1779,8 +1816,7 @@ def _prepare_board_frames(
         end_date=end_date,
     )
     if players:
-        # Declarer holds one id form; a license or Lancelot id must match it too.
-        declarers = expand_ffbridge_player_numbers([str(p) for p in players])
+        declarers = stored_player_ids(players)
         selected = any_position.filter(pl.col("Declarer").cast(pl.Utf8).is_in(declarers))
     else:
         selected = any_position
@@ -1826,7 +1862,7 @@ def board_results_report(
     )
     if players:
         pair_direction, opponent_pair_direction = infer_pair_direction(
-            any_position, str(players[0])
+            any_position, stored_player_ids(players[:1])[0]
         )
         meta["pair_direction"] = pair_direction
         meta["opponent_pair_direction"] = opponent_pair_direction

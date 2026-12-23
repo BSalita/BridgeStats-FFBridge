@@ -185,7 +185,10 @@ def players_lookup(
 ) -> dict:
     """Lookup players. `numbers` may be a license, Lancelot id, or Classic id.
 
-    The returned player_id is the Classic id stored in Player_ID_N/E/S/W.
+    The returned player_id is the Classic id stored in Player_ID_N/E/S/W. A
+    number that belongs to two players returns both. The other routes refuse such
+    a number: write license:, lancelot: or classic: before it (classic: is the
+    player_id returned here).
     """
     return _run(
         service.player_lookup,

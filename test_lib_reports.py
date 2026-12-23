@@ -250,7 +250,9 @@ class ReportLibTests(unittest.TestCase):
         self.assertEqual(by_lancelot["player_id"].to_list(), ["597539"])
         self.assertEqual(by_classic["player_id"].to_list(), ["597539"])
         self.assertIn("'597539'", meta["Players"])
-        self.assertIn("'9500754'", meta["Player_Filter"])
+        # The files store the Classic id only; another number may be another player's Classic id.
+        self.assertNotIn("9500754", meta["Player_Filter"])
+        self.assertNotIn("246273", meta["Player_Filter"])
         ranked = lib.filter_players_by_name(
             pl.DataFrame(
                 {

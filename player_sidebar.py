@@ -50,6 +50,20 @@ def parse_player_numbers(raw: str) -> List[str]:
     return tokens
 
 
+def exact_ids(player_ids: Iterable[str]) -> List[str]:
+    """Ids from the player lookup, marked so that no other player's number is meant."""
+    return [f"classic:{player_id}" for player_id in player_ids]
+
+
+def resolve_pair(pair: str, *, key_prefix: str = "") -> List[str]:
+    """The two player ids of ``number_number``; each number may be a license or an FFBridge id."""
+    ids = resolve_player_ids("", pair.split("_"), key_prefix=key_prefix)
+    if len(ids) != 2:
+        st.warning(f"Pair {pair} names the same player twice.")
+        st.stop()
+    return ids
+
+
 def _row_player_id(row: Dict[str, Any]) -> Optional[str]:
     pid = row.get("player_id")
     if pid is None:
@@ -83,13 +97,27 @@ def resolve_player_ids(
             payload = api.player_lookup(
                 clubs=clubs_arg,
                 numbers=number,
-                limit=1,
+                limit=max_options,
             )
         except api.BridgeStatsApiClientError as exc:
             st.error(str(exc))
             st.stop()
         rows = [row for row in (payload.get("rows") or []) if _row_player_id(row)]
         pid = _row_player_id(rows[0]) if rows else str(number)
+        if len(rows) > 1:
+            by_label = {_row_label(row): _row_player_id(row) for row in rows}
+            chosen_label = st.sidebar.selectbox(
+                f"{len(rows)} players have the number {number}",
+                options=list(by_label),
+                index=None,
+                placeholder="Choose a player",
+                key=f"{key_prefix}-NumberPick-{number}",
+                help="One player's license can be another player's FFBridge id.",
+            )
+            if chosen_label is None:
+                st.warning(f"{len(rows)} players have the number {number}. Choose one in the sidebar.")
+                st.stop()
+            pid = by_label[chosen_label]
         if pid and pid not in seen:
             seen.add(pid)
             resolved.append(pid)

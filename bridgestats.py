@@ -84,9 +84,9 @@ def Stats(club_or_tournament, pair_or_player, chart_options, groupby):
                     f"Pair {pair} has invalid syntax. Expecting two FFBridge player IDs separated by an underscore e.g. 246273_282839. Please correct."
                 )
                 st.stop()
-            for player in pair.split("_"):
-                if player not in players:
-                    players.append(player)
+        pairs = [player_sidebar.resolve_pair(pair, key_prefix=key_prefix) for pair in pairs]
+        players = list(dict.fromkeys([*players, *(player for pair in pairs for player in pair)]))
+        pairs = ["_".join(player_sidebar.exact_ids(pair)) for pair in pairs]
     else:
         pairs = []
 
@@ -159,7 +159,9 @@ def Stats(club_or_tournament, pair_or_player, chart_options, groupby):
 
     if players:
         try:
-            lookup = api.player_lookup(numbers=" ".join(players), limit=max(len(players), 1))
+            lookup = api.player_lookup(
+                numbers=" ".join(player_sidebar.exact_ids(players)), limit=max(len(players), 1)
+            )
         except api.BridgeStatsApiClientError as exc:
             st.error(str(exc))
             st.stop()
@@ -180,7 +182,7 @@ def Stats(club_or_tournament, pair_or_player, chart_options, groupby):
             report = api.board_results_report(
                 club_or_tournament,
                 clubs=clubs,
-                players=players,
+                players=player_sidebar.exact_ids(players),
                 pairs=pairs,
                 start_date=start_date,
                 end_date=end_date,
@@ -246,7 +248,7 @@ def Stats(club_or_tournament, pair_or_player, chart_options, groupby):
                     comparison = api.head_to_head(
                         club_or_tournament,
                         clubs=clubs,
-                        players=players,
+                        players=player_sidebar.exact_ids(players),
                         pairs=pairs,
                         start_date=start_date,
                         end_date=end_date,
