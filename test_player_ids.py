@@ -84,6 +84,14 @@ class StoredPlayerIdTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "license:<number>"):
             lib.stored_player_ids(["licence:600"])
 
+    def test_a_player_without_statistics_does_not_get_another_player_s(self) -> None:
+        # Player C has no games in the files; his license is player D's Classic id.
+        players = PLAYERS.filter(pl.col("player_id") != "901")
+        with patch.object(lib, "_player_ids_in_files", return_value=set(players["player_id"])):
+            with self.assertRaisesRegex(ValueError, "belongs to 2 players"):
+                lib.stored_player_ids(["600"])
+            self.assertEqual(lib.stored_player_ids(["license:600", "classic:600"]), ["901", "600"])
+
     def test_the_lookup_lists_every_player_with_the_number(self) -> None:
         lookup = lambda number: sorted(
             lib.filter_players_by_number(PLAYERS, number, "player_id")["first_name"].to_list()

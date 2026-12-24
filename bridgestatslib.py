@@ -566,7 +566,8 @@ def _player_ids_in_files() -> Set[str]:
 def _players_with_number(number: str, in_files: Set[str]) -> Dict[str, str]:
     """{kind of number: Classic id} for every player with this number.
 
-    Players who are not ``in_files`` are left out when another one is.
+    A player who is not ``in_files`` counts too: he has no statistics, but the
+    number is his as well, and he must not get the other player's.
     """
     found: Dict[str, str] = {}
     persons = load_person_aliases_df()
@@ -576,7 +577,7 @@ def _players_with_number(number: str, in_files: Set[str]) -> Dict[str, str]:
             found.update({kind: str(stored) for stored in rows["classic_person_id"].drop_nulls()})
     if number in in_files:
         found["classic"] = number
-    return {kind: stored for kind, stored in found.items() if stored in in_files} or found
+    return found
 
 
 def _split_player_token(token: str) -> Tuple[Optional[str], str]:
