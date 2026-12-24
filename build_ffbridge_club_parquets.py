@@ -44,6 +44,7 @@ BOARD_FILENAME = "ffbridge_club_board_results_augmented.parquet"
 HAND_FILENAME = "ffbridge_club_hand_records_augmented_narrow.parquet"
 PLAYER_FILENAME = "ffbridge_player_info.parquet"
 CLUB_FILENAME = "ffbridge_clubs.parquet"
+FILE_IN_USE_WAIT_SECONDS = 60
 CLUB_FRAGMENT_DIRNAME = "club_session_fragments"
 SD_LEAD_CACHE_DIRNAME = "ffbridge_sd_lead_cache"
 # Cross-section Lancelot rows trip convert_ffdf_lancelot_to_mldf. One session
@@ -899,7 +900,7 @@ def write_outputs(
     written = {}
     for name, frame in paths.items():
         path = output_dir / name
-        frame.write_parquet(path)
+        _atomic_write_parquet(frame, path)
         written[name] = str(path)
         print(f"[ffbridge-stats-builder] wrote {path} ({frame.height} rows)", flush=True)
     return written
@@ -994,10 +995,20 @@ def _fragment_paths(
 
 
 def _atomic_write_parquet(frame: pl.DataFrame, path: pathlib.Path) -> None:
+    """Write beside the file, then swap: a stopped run leaves the old file whole."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     frame.write_parquet(tmp)
-    tmp.replace(path)
+    give_up = time.monotonic() + FILE_IN_USE_WAIT_SECONDS
+    while True:
+        try:
+            tmp.replace(path)
+            return
+        except PermissionError:
+            # Windows refuses the swap while a query is still reading the old file.
+            if time.monotonic() > give_up:
+                raise
+            time.sleep(0.5)
 
 
 def write_session_fragments(

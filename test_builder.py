@@ -3,8 +3,10 @@ from __future__ import annotations
 import datetime
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import polars as pl
 
@@ -40,6 +42,32 @@ class BuilderTests(unittest.TestCase):
             out = pl.read_parquet(written[builder.BOARD_FILENAME])
         self.assertEqual(out["Declarer_Pct"].to_list(), [None, 0.0, None, None, 0.61, None])
         self.assertTrue(out.drop("Declarer_Pct").equals(boards.drop("Declarer_Pct")))
+
+    def test_a_stopped_write_leaves_the_old_file(self) -> None:
+        old = pl.DataFrame({"session_id": ["p"], "Declarer_Pct": [0.61]})
+        empty = pl.DataFrame()
+
+        def stop_halfway(_frame: pl.DataFrame, file) -> None:
+            Path(file).write_bytes(b"half")
+            raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(builder.write_outputs(Path(tmp), old, empty, empty, empty)[builder.BOARD_FILENAME])
+            with mock.patch.object(pl.DataFrame, "write_parquet", stop_halfway):
+                with self.assertRaises(KeyboardInterrupt):
+                    builder.write_outputs(Path(tmp), old.head(0), empty, empty, empty)
+            self.assertTrue(pl.read_parquet(path).equals(old))
+
+    def test_the_swap_waits_for_a_reader(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "boards.parquet"
+            new = pl.DataFrame({"session_id": ["q"]})
+            pl.DataFrame({"session_id": ["p"]}).write_parquet(path)
+            reader = path.open("rb")
+            threading.Timer(0.3, reader.close).start()
+            builder._atomic_write_parquet(new, path)
+            self.assertTrue(pl.read_parquet(path).equals(new))
+            self.assertEqual([file.name for file in Path(tmp).iterdir()], ["boards.parquet"])
 
     def test_map_board_results_derives_dummy_from_seats(self) -> None:
         raw = pl.DataFrame(
